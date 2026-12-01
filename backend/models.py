@@ -55,6 +55,26 @@ class Expense(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
     updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
     shares = db.relationship("ExpenseShare", cascade="all, delete-orphan", backref="expense")
+    percentage_split = db.relationship("ExpensePercentageSplit", uselist=False, cascade="all, delete-orphan")
+    disputes = db.relationship("ExpenseDispute", cascade="all, delete-orphan")
+
+
+class ExpensePercentageSplit(db.Model):
+    __tablename__ = "expense_percentage_splits"
+    expense_id = db.Column(db.ForeignKey("expenses.id", ondelete="CASCADE"), primary_key=True)
+    # Integer hundredths of a percent, keyed by user id. Existing expenses stay equal.
+    percentages = db.Column(db.JSON, nullable=False)
+
+
+class ExpenseDispute(db.Model):
+    __tablename__ = "expense_disputes"
+    id = db.Column(db.Integer, primary_key=True)
+    expense_id = db.Column(db.ForeignKey("expenses.id", ondelete="CASCADE"), nullable=False, index=True)
+    raised_by = db.Column(db.ForeignKey("users.id"), nullable=False)
+    comment = db.Column(db.String(1000), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    resolved_at = db.Column(db.DateTime(timezone=True))
+    resolved_by = db.Column(db.ForeignKey("users.id"))
 
 
 class ExpenseShare(db.Model):

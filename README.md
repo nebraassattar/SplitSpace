@@ -10,6 +10,14 @@ Shared expenses and household chores for roommates. CSE 4095, Team 6: Nebraas Sa
 
 React + TypeScript (`frontend/`), Python + Flask (`backend/`), PostgreSQL + SQLAlchemy.
 
+## Expense and payment features
+
+- Split expenses equally or by percentages such as 60/40. Percentages must total 100%, and the form previews each roommate's amount. Percentage splits persist when editing.
+- Record full or partial external payments on Balances. The form shows the debt remaining, and Payment history tracks each payment.
+- Charged roommates can dispute an expense and leave a comment in Expense history. Disputes remain visible until resolved and do not automatically change the debt.
+
+Restart the backend after updating to create the new percentage-split and dispute tables. Existing expense data stays in place. Tests use isolated SQLite, not the deployed database.
+
 ## Run locally
 
 Prerequisites: Python 3.12+, Node 20+, PostgreSQL.

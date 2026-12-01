@@ -4,7 +4,7 @@ os.environ.setdefault('DATABASE_URL','sqlite://')
 import pytest
 from app import create_app
 from models import db
-from api import split_cents
+from api import split_cents, split_percentage_cents
 
 @pytest.fixture
 def client():
@@ -23,6 +23,125 @@ def register(c,name):
 def test_rounding():
     assert split_cents(1000,[3,1,2])=={1:334,2:333,3:333}
     assert split_cents(100,[4])=={4:100}
+
+
+def test_percentage_rounding():
+    assert split_percentage_cents(10001,{1:6000,2:4000})=={1:6001,2:4000}
+    assert split_percentage_cents(1,{1:3333,2:3333,3:3334})=={1:0,2:0,3:1}
+    assert split_percentage_cents(1,{2:5000,1:5000})=={2:0,1:1}
+    assert split_percentage_cents(100,{1:0,2:10000})=={1:0,2:100}
+
+
+def expense_household(client):
+    a=register(client,'a')
+    h=client.post('/api/households',json={'name':'Apt'}).json
+    client.post('/api/auth/logout')
+    b=register(client,'b')
+    client.post('/api/households/join',json={'invite_code':h['invite_code']})
+    payload={'description':'Groceries','amount_cents':10001,'date':'2026-12-01',
+             'payer_id':a,'participant_ids':[a,b],'split_method':'percentage',
+             'percentage_shares':[{'user_id':a,'percentage_bps':6000},{'user_id':b,'percentage_bps':4000}]}
+    return a,b,h,payload
+
+
+def test_percentage_create_edit_and_balances(client):
+    a,b,h,payload=expense_household(client)
+    url=f"/api/households/{h['id']}/expenses"
+    r=client.post(url,json=payload)
+    assert r.status_code==201
+    assert r.json['split_method']=='percentage'
+    assert r.json['shares']==[{'user_id':a,'share_cents':6001},{'user_id':b,'share_cents':4000}]
+    eid=r.json['id']
+    assert client.get(url).json[0]['percentage_shares']==payload['percentage_shares']
+    payload['percentage_shares'][0]['percentage_bps']=7000
+    payload['percentage_shares'][1]['percentage_bps']=3000
+    r=client.put(f'{url}/{eid}',json=payload)
+    assert r.status_code==200
+    assert [s['share_cents'] for s in r.json['shares']]==[7001,3000]
+    assert client.get(f"/api/households/{h['id']}/balances").json['debts']==[{'from_user_id':b,'to_user_id':a,'amount_cents':3000}]
+    payload['split_method']='equal'
+    r=client.put(f'{url}/{eid}',json=payload)
+    assert r.status_code==200
+    assert r.json['split_method']=='equal' and r.json['percentage_shares']==[]
+    assert [s['share_cents'] for s in r.json['shares']]==[5001,5000]
+    payload['split_method']='percentage'
+    assert client.put(f'{url}/{eid}',json=payload).status_code==200
+    assert client.delete(f'{url}/{eid}').status_code==204
+    assert client.get(f"/api/households/{h['id']}/balances").json['debts']==[]
+
+
+@pytest.mark.parametrize('shares',[
+    None,[],[{'user_id':1,'percentage_bps':10000}],
+    [{'user_id':1,'percentage_bps':6000},{'user_id':2,'percentage_bps':3000}],
+    [{'user_id':1,'percentage_bps':6000},{'user_id':1,'percentage_bps':4000}],
+    [{'user_id':1,'percentage_bps':6000},{'user_id':999,'percentage_bps':4000}],
+    [{'user_id':1,'percentage_bps':6000.0},{'user_id':2,'percentage_bps':4000}],
+    [{'user_id':1,'percentage_bps':True},{'user_id':2,'percentage_bps':9999}],
+    [{'user_id':1,'percentage_bps':-1},{'user_id':2,'percentage_bps':10001}],
+    [None,{}],
+])
+def test_invalid_percentage_shares(client,shares):
+    a,b,h,payload=expense_household(client)
+    payload['percentage_shares']=shares
+    url=f"/api/households/{h['id']}/expenses"
+    assert client.post(url,json=payload).status_code==400
+    assert client.get(url).json==[]
+
+
+def test_partial_payments_reduce_debt_and_can_be_undone(client):
+    a,b,h,payload=expense_household(client)
+    hid=h['id']; payload.update(amount_cents=10000,split_method='equal')
+    assert client.post(f'/api/households/{hid}/expenses',json=payload).status_code==201
+    payment={'from_user_id':b,'to_user_id':a,'amount_cents':1000,'date':'2026-12-01'}
+    r=client.post(f'/api/households/{hid}/settlements',json=payment)
+    assert r.status_code==201
+    sid=r.json['id']
+    assert client.get(f'/api/households/{hid}/balances').json['debts'][0]['amount_cents']==4000
+    payment['amount_cents']=4001
+    assert client.post(f'/api/households/{hid}/settlements',json=payment).status_code==400
+    payment['amount_cents']=4000
+    assert client.post(f'/api/households/{hid}/settlements',json=payment).status_code==201
+    assert client.get(f'/api/households/{hid}/balances').json['debts']==[]
+    assert client.delete(f'/api/households/{hid}/settlements/{sid}').status_code==204
+    assert client.get(f'/api/households/{hid}/balances').json['debts'][0]['amount_cents']==1000
+
+
+def test_disputes_comments_permissions_and_resolution(client):
+    a,b,h,payload=expense_household(client)
+    url=f"/api/households/{h['id']}/expenses"
+    eid=client.post(url,json=payload).json['id']
+    dispute_url=f'{url}/{eid}/disputes'
+    assert client.post(dispute_url,json={'comment':'  '}).status_code==400
+    assert client.post(dispute_url,json={'comment':'x'*1001}).status_code==400
+    r=client.post(dispute_url,json={'comment':'I only agreed to 30%, not 40%.'})
+    assert r.status_code==201
+    did=r.json['id']
+    assert client.post(dispute_url,json={'comment':'Duplicate'}).status_code==409
+    stored=client.get(url).json[0]['disputes'][0]
+    assert stored['comment']=='I only agreed to 30%, not 40%.' and stored['resolved_at'] is None
+    assert client.get(f"/api/households/{h['id']}/balances").json['debts'][0]['amount_cents']==4000
+    client.post('/api/auth/logout'); outsider=register(client,'outsider')
+    assert client.post(dispute_url,json={'comment':'No access'}).status_code==404
+    assert client.patch(f'{dispute_url}/{did}',json={'resolved':True}).status_code==404
+    other=client.post('/api/households',json={'name':'Other household'}).json
+    assert client.patch(f"/api/households/{other['id']}/expenses/{eid}/disputes/{did}",json={'resolved':True}).status_code==404
+    client.post('/api/households/join',json={'invite_code':h['invite_code']})
+    assert client.post(dispute_url,json={'comment':'Not charged'}).status_code==403
+    assert client.patch(f'{dispute_url}/{did}',json={'resolved':True}).status_code==403
+    client.post('/api/auth/logout'); client.post('/api/auth/login',json={'email':'a@example.com','password':'password123'})
+    assert client.post(dispute_url,json={'comment':'I paid'}).status_code==403
+    assert client.patch(f'{dispute_url}/{did}',json={'resolved':False}).status_code==400
+    r=client.patch(f'{dispute_url}/{did}',json={'resolved':True})
+    assert r.status_code==200 and r.json['resolved_at'] and r.json['resolved_by']==a
+    client.post('/api/auth/logout'); client.post('/api/auth/login',json={'email':'b@example.com','password':'password123'})
+    r=client.post(dispute_url,json={'comment':'Still incorrect after discussion.'})
+    assert r.status_code==201
+    # The disputing roommate can also close their own dispute.
+    assert client.patch(f"{dispute_url}/{r.json['id']}",json={'resolved':True}).status_code==200
+    assert client.delete(f'{url}/{eid}').status_code==204
+    from models import ExpenseDispute, ExpensePercentageSplit
+    assert db.session.query(ExpenseDispute).count()==0
+    assert db.session.query(ExpensePercentageSplit).count()==0
 
 def test_auth_households_privacy(client):
     a=register(client,'a')

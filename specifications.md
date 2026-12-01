@@ -20,7 +20,7 @@ Shared: database design, code reviews, testing, deployment, demo.
 
 ### Out of scope for MVP (stretch)
 
-- Unequal splits (by amount, percentage, or shares)
+- Unequal splits by fixed amount or shares (percentage splits are supported)
 - Debt simplification (minimizing the number of payments across the household)
 - Recurring expenses and recurring chores
 - Leaving a household, removing members, transferring ownership
@@ -65,7 +65,9 @@ A user may belong to more than one household. Every household record is visible 
 ### F2 Shared expenses
 
 - As a member I can add an expense: description, total amount, date, payer (any member), participants (one or more members, payer may or may not be included).
-- The amount is split equally among participants (see 5.1 for rounding).
+- Choose an equal or percentage split among participants (see 5.1 for rounding).
+- Percentage splits accept up to two decimal places per participant and must total exactly 100%. Editing preserves the selected method and percentages.
+- A charged participant other than the payer can dispute an expense with a comment of 1–1000 characters. One open dispute per participant per expense is allowed. Household members can see comments. The disputing participant, expense creator, payer, or owner can mark a dispute resolved. Disputes flag a charge for discussion and do not change balances automatically.
 - As a member I can see the household's expenses, newest first, with payer, amount, participants, and each participant's share.
 - The creator of an expense, or the owner, can edit or delete it. Editing recomputes the shares. Balances update immediately.
 
@@ -126,6 +128,8 @@ Navigation: logged-out users are redirected to `/login`. Visiting a household yo
 - The UI accepts dollars (e.g. `12.34`), converts to cents, and rejects more than 2 decimal places, zero, or negative values.
 - **Equal split**: `base = amount // n`, `remainder = amount % n`. The first `remainder` participants, ordered by user id, get `base + 1`; the rest get `base`. Shares always sum exactly to the amount.
   - Example: $10.00 among 3 = 334, 333, 333 cents.
+- **Percentage split**: transmit percentages as integer hundredths of a percent (`percentage_bps`, 6000 = 60%). Values range from 0 to 10000 and sum to 10000 over exactly the selected participants. Floor each `amount_cents * percentage_bps / 10000`, then distribute leftover cents to the largest fractional remainders, breaking ties by user id. Zero-percent participants are allowed. Shares sum exactly to the expense total.
+- **Partial payments**: the Balances screen offers full and partial payment buttons. Any positive payment up to the outstanding debt reduces it by that amount. Show the outstanding amount and remaining balance before recording, then confirm the amount recorded and remaining balance. The settlement history retains every payment.
 - Maximum single expense: $100,000.00 (10,000,000 cents).
 
 ### 5.2 Balances
@@ -173,6 +177,14 @@ households 1--* chores (assignee -> users)
 ```
 
 ## 7. API contracts
+
+### Expense extensions
+
+Expense POST and PUT accept optional `split_method` (`equal` by default, or `percentage`). Percentage requests also send `percentage_shares: [{user_id, percentage_bps}]`, with one entry for every `participant_ids` member. Responses include `split_method`, `percentage_shares` (empty for equal splits), and `disputes`.
+
+`POST /api/households/:hid/expenses/:eid/disputes` accepts `{comment}` and returns the new dispute (201). Only a participant with a positive charge who is not the payer can create one. Duplicate open disputes return 409. `PATCH /api/households/:hid/expenses/:eid/disputes/:did` accepts `{resolved: true}`. The dispute author, expense creator, payer, or household owner can resolve it. Both routes require household membership and scope expense/dispute ids to that household. Dispute responses include `id`, `raised_by`, `comment`, `created_at`, `resolved_at`, and `resolved_by`.
+
+The `expense_percentage_splits` table stores one JSON map of user ids to integer percentage basis points per percentage expense. `expense_disputes` stores comments, authors, creation dates, and resolution details. Both refer to expenses and are deleted with their expense. The app creates these new tables on startup without altering existing expense tables. Existing expenses continue to use equal splitting.
 
 JSON over HTTP between the React front end and the Flask back end. All paths start with `/api`. Auth uses Flask's session cookie set at login.
 
