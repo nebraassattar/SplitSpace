@@ -8,7 +8,8 @@ from flask import Blueprint, jsonify, request, session
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
-from models import db, User, Household, Membership, Expense, ExpenseShare, Settlement, Chore
+from models import db, User, Household, Membership, Expense, ExpenseShare, Settlement, Chore, ExpensePercentageSplit, ExpenseDispute, ExpenseReceipt
+from receipt_split import validate_receipt
 
 api = Blueprint('api', __name__, url_prefix='/api')
 
@@ -68,9 +69,21 @@ def household_json(h, membership):
     return {'id':h.id,'name':h.name,'invite_code':h.invite_code,'role':membership.role,
             'members':[{'id':m.user_id,'display_name':db.session.get(User,m.user_id).display_name,'role':m.role} for m in memberships]}
 
+def dispute_json(d):
+    return {'id':d.id,'raised_by':d.raised_by,'comment':d.comment,
+            'created_at':d.created_at.isoformat(),
+            'resolved_at':d.resolved_at.isoformat() if d.resolved_at else None,
+            'resolved_by':d.resolved_by}
+
+
 def expense_json(e):
     return {'id':e.id,'description':e.description,'amount_cents':e.amount_cents,'date':e.date.isoformat(),
             'payer_id':e.payer_id,'created_by':e.created_by,
+            'split_method':'itemized' if e.receipt else 'percentage' if e.percentage_split else 'equal',
+            'receipt':e.receipt.details if e.receipt else None,
+            'percentage_shares':[{'user_id':int(uid),'percentage_bps':bps} for uid,bps in sorted(
+                e.percentage_split.percentages.items(),key=lambda item:int(item[0]))] if e.percentage_split else [],
+            'disputes':[dispute_json(d) for d in sorted(e.disputes,key=lambda d:d.id)],
             'shares':[{'user_id':s.user_id,'share_cents':s.share_cents} for s in sorted(e.shares,key=lambda x:x.user_id)]}
 
 def settlement_json(s):
@@ -156,6 +169,15 @@ def split_cents(amount, ids):
     ids=sorted(ids); base, remainder=divmod(amount,len(ids))
     return {uid:base+(i<remainder) for i,uid in enumerate(ids)}
 
+
+def split_percentage_cents(amount, percentages):
+    shares={uid:amount*bps//10000 for uid,bps in percentages.items()}
+    remaining=amount-sum(shares.values())
+    # Largest fractional remainder first, with user id breaking ties deterministically.
+    order=sorted(percentages,key=lambda uid:(-(amount*percentages[uid]%10000),uid))
+    for uid in order[:remaining]: shares[uid]+=1
+    return shares
+
 def validate_expense(d,hid):
     description=d.get('description'); amount=d.get('amount_cents'); payer=d.get('payer_id'); ids=d.get('participant_ids'); when=parse_date(d.get('date'))
     members=all_member_ids(hid)
@@ -163,7 +185,25 @@ def validate_expense(d,hid):
     if not valid_id(payer) or payer not in members: return None,'Payer must be a household member'
     if not isinstance(ids,list) or not ids or any(not valid_id(x) for x in ids) or len(set(ids))!=len(ids) or not set(ids)<=members:
         return None,'Participants must be distinct household members'
-    return (description.strip(),amount,when,payer,split_cents(amount,ids)),None
+    method=d.get('split_method','equal'); percentages=None; receipt=None
+    if method not in ('equal','percentage','itemized'): return None,'Invalid split method'
+    if method=='percentage':
+        rows=d.get('percentage_shares')
+        if not isinstance(rows,list) or len(rows)!=len(ids): return None,'Provide a percentage for every participant'
+        percentages={}
+        for row in rows:
+            if not isinstance(row,dict): return None,'Invalid percentage share'
+            uid=row.get('user_id'); bps=row.get('percentage_bps')
+            if not valid_id(uid) or uid not in ids or uid in percentages or type(bps) is not int or not 0<=bps<=10000:
+                return None,'Percentages must be between 0 and 100 with at most two decimals'
+            percentages[uid]=bps
+        if sum(percentages.values())!=10000: return None,'Percentages must total exactly 100%'
+    if method=='itemized':
+        receipt,shares,error=validate_receipt(d.get('receipt'),amount,ids,members)
+        if error: return None,error
+    else:
+        shares=split_percentage_cents(amount,percentages) if percentages is not None else split_cents(amount,ids)
+    return (description.strip(),amount,when,payer,shares,percentages,receipt),None
 
 @api.route('/households/<int:hid>/expenses',methods=['GET','POST'])
 @household_required
@@ -173,9 +213,11 @@ def expenses(hid,m):
         return jsonify([expense_json(e) for e in rows])
     fields,error=validate_expense(body(),hid)
     if error: return fail(error)
-    desc,amount,when,payer,shares=fields
+    desc,amount,when,payer,shares,percentages,receipt=fields
     e=Expense(household_id=hid,description=desc,amount_cents=amount,date=when,payer_id=payer,created_by=m.user_id)
     e.shares=[ExpenseShare(user_id=uid,share_cents=cents) for uid,cents in shares.items()]
+    if percentages is not None: e.percentage_split=ExpensePercentageSplit(percentages={str(uid):bps for uid,bps in percentages.items()})
+    if receipt is not None: e.receipt=ExpenseReceipt(details=receipt)
     db.session.add(e); db.session.commit()
     return jsonify(expense_json(e)),201
 
@@ -189,9 +231,52 @@ def expense_detail(hid,m,eid):
         db.session.delete(e); db.session.commit(); return '',204
     fields,error=validate_expense(body(),hid)
     if error: return fail(error)
-    e.description,e.amount_cents,e.date,e.payer_id,shares=fields
-    e.shares=[ExpenseShare(user_id=uid,share_cents=cents) for uid,cents in shares.items()]
+    e.description,e.amount_cents,e.date,e.payer_id,shares,percentages,receipt=fields
+    # Update existing rows in place to avoid unique-key collisions during edits.
+    for share in list(e.shares):
+        if share.user_id not in shares: e.shares.remove(share)
+        else: share.share_cents=shares[share.user_id]
+    existing={s.user_id for s in e.shares}
+    e.shares.extend(ExpenseShare(user_id=uid,share_cents=value) for uid,value in shares.items() if uid not in existing)
+    if percentages is None: e.percentage_split=None
+    elif e.percentage_split: e.percentage_split.percentages={str(uid):bps for uid,bps in percentages.items()}
+    else: e.percentage_split=ExpensePercentageSplit(percentages={str(uid):bps for uid,bps in percentages.items()})
+    if receipt is None: e.receipt=None
+    elif e.receipt: e.receipt.details=receipt
+    else: e.receipt=ExpenseReceipt(details=receipt)
     db.session.commit(); return jsonify(expense_json(e))
+
+
+@api.post('/households/<int:hid>/expenses/<int:eid>/disputes')
+@household_required
+def create_dispute(hid,m,eid):
+    expense=db.session.scalar(select(Expense).where(Expense.id==eid,Expense.household_id==hid))
+    if not expense: return fail('Not found',404)
+    if m.user_id==expense.payer_id or not any(s.user_id==m.user_id and s.share_cents>0 for s in expense.shares):
+        return fail('Only a roommate charged by this expense can dispute it',403)
+    comment=body().get('comment')
+    if not valid_text(comment,1000): return fail('Describe your dispute in 1 to 1000 characters')
+    if any(d.raised_by==m.user_id and d.resolved_at is None for d in expense.disputes):
+        return fail('You already have an open dispute for this expense',409)
+    dispute=ExpenseDispute(raised_by=m.user_id,comment=comment.strip())
+    expense.disputes.append(dispute); db.session.commit()
+    return jsonify(dispute_json(dispute)),201
+
+
+@api.patch('/households/<int:hid>/expenses/<int:eid>/disputes/<int:did>')
+@household_required
+def resolve_dispute(hid,m,eid,did):
+    expense=db.session.scalar(select(Expense).where(Expense.id==eid,Expense.household_id==hid))
+    if not expense: return fail('Not found',404)
+    dispute=next((d for d in expense.disputes if d.id==did),None)
+    if not dispute: return fail('Not found',404)
+    if m.role!='owner' and m.user_id not in (dispute.raised_by,expense.payer_id,expense.created_by):
+        return fail('Not allowed',403)
+    if body().get('resolved') is not True: return fail('Set resolved to true')
+    if dispute.resolved_at is None:
+        dispute.resolved_at=datetime.now(timezone.utc); dispute.resolved_by=m.user_id
+        db.session.commit()
+    return jsonify(dispute_json(dispute))
 
 def compute_balances(hid):
     # Pairwise netting, without household-wide debt simplification.

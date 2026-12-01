@@ -10,9 +10,20 @@ Shared expenses and household chores for roommates. CSE 4095, Team 6: Nebraas Sa
 
 React + TypeScript (`frontend/`), Python + Flask (`backend/`), PostgreSQL + SQLAlchemy.
 
+## Expense and payment features
+
+- Split expenses equally or by percentages such as 60/40. Percentages must total 100%, and the form previews each roommate's amount. Percentage splits persist when editing.
+- Record full or partial external payments on Balances. The form shows the debt remaining, and Payment history tracks each payment.
+- Charged roommates can dispute an expense and leave a comment in Expense history. Disputes remain visible until resolved and do not automatically change the debt.
+- Choose **Split receipt items** to scan a JPG, PNG or WebP receipt in the browser, or paste receipt text / enter items manually. Correct the extracted line totals, assign each item to one or more roommates, and confirm the review before saving. Tax, tips and receipt-wide discounts are allocated in proportion to item costs. The itemized details persist for later review and editing.
+
+Receipt OCR uses Tesseract.js with English recognition. It needs no API key or paid service. The browser downloads its worker, OCR engine and language data (the engine and English data come from jsDelivr), then processes the image locally. The backend receives only the reviewed expense items and allocations, never the photo or raw OCR text. Support currently covers common receipts in dollars, up to 10 MB and 24 megapixels. Blurry photos, complex layouts and quantity/discount formatting may need manual corrections. PDF and HEIC files are not supported. The scanner always requires a review and a matching total.
+
+Restart the backend after updating to create the new percentage-split, dispute and receipt-detail tables. Existing expense data stays in place. Tests use isolated SQLite, not the deployed database.
+
 ## Run locally
 
-Prerequisites: Python 3.12+, Node 20+, PostgreSQL.
+Prerequisites: Python 3.12+, Node 22.18+ (including frontend parsing tests), PostgreSQL.
 
 **Database** (once):
 
@@ -49,6 +60,8 @@ Open http://localhost:5173. The page should say `API: ok`. Vite forwards `/api/*
 ```sh
 cd backend && .venv/bin/python -m pytest
 ```
+
+Frontend receipt parsing and allocation tests: `cd frontend && npm test`. Build and lint: `npm run build` and `npm run lint` in `frontend/`.
 
 ## Team workflow (proposed, needs team sign-off)
 

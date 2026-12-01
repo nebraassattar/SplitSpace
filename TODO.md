@@ -56,7 +56,11 @@ See `specifications.md` for details on every item.
 
 ## Stretch (only after MVP is done)
 
-- [ ] Unequal splits
+- [x] Percentage splits with exact cent rounding, form preview, and edit support
+- [x] Partial payment button with remaining-balance preview and confirmation
+- [x] Charge disputes with comments, household permissions, and resolution
+- [x] Browser receipt OCR, editable item review, item assignments, and saved itemized splits
+- [ ] Unequal splits by arbitrary fixed amount
 - [ ] Debt simplification
 - [ ] Recurring chores / expenses
 - [ ] Leave household / remove member

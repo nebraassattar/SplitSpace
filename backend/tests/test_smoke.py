@@ -8,4 +8,5 @@ def test_health_and_schema():
     with app.app_context():
         tables = set(db.inspect(db.engine).get_table_names())
     assert tables == {"users", "households", "memberships", "expenses",
-                      "expense_shares", "settlements", "chores"}
+                      "expense_shares", "settlements", "chores",
+                      "expense_percentage_splits", "expense_disputes", "expense_receipts"}
