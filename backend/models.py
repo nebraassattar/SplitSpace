@@ -57,6 +57,14 @@ class Expense(db.Model):
     shares = db.relationship("ExpenseShare", cascade="all, delete-orphan", backref="expense")
     percentage_split = db.relationship("ExpensePercentageSplit", uselist=False, cascade="all, delete-orphan")
     disputes = db.relationship("ExpenseDispute", cascade="all, delete-orphan")
+    receipt = db.relationship("ExpenseReceipt", uselist=False, cascade="all, delete-orphan")
+
+
+class ExpenseReceipt(db.Model):
+    __tablename__ = "expense_receipts"
+    expense_id = db.Column(db.ForeignKey("expenses.id", ondelete="CASCADE"), primary_key=True)
+    # Only reviewed item data. Receipt images and raw OCR text stay in the browser.
+    details = db.Column(db.JSON, nullable=False)
 
 
 class ExpensePercentageSplit(db.Model):

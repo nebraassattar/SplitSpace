@@ -32,6 +32,70 @@ def test_percentage_rounding():
     assert split_percentage_cents(100,{1:0,2:10000})=={1:0,2:100}
 
 
+def receipt_payload(a,b):
+    return {'items':[
+        {'name':'Coffee','amount_cents':1000,'participant_ids':[a]},
+        {'name':'Lunch','amount_cents':2000,'participant_ids':[b]},
+        {'name':'Shared snack','amount_cents':1000,'participant_ids':[a,b]},
+    ],'tax_cents':400,'tip_cents':800,'discount_cents':200}
+
+
+def test_itemized_receipt_create_edit_balances_and_delete(client):
+    a,b,h,payload=expense_household(client)
+    url=f"/api/households/{h['id']}/expenses"
+    payload.update(split_method='itemized',amount_cents=5000,receipt=receipt_payload(a,b))
+    response=client.post(url,json=payload)
+    assert response.status_code==201
+    expense=response.json; eid=expense['id']
+    assert expense['split_method']=='itemized' and expense['percentage_shares']==[]
+    assert expense['shares']==[{'user_id':a,'share_cents':1875},{'user_id':b,'share_cents':3125}]
+    assert client.get(url).json[0]['receipt']==payload['receipt']
+    assert client.get(f"/api/households/{h['id']}/balances").json['debts'][0]['amount_cents']==3125
+    payload['receipt']['items'][0]['participant_ids']=[b]
+    assert client.put(f'{url}/{eid}',json=payload).status_code==200
+    # Dropping a participant updates existing shares without a unique-key collision.
+    payload['receipt']['items'][2]['participant_ids']=[b]
+    payload['participant_ids']=[b]
+    response=client.put(f'{url}/{eid}',json=payload)
+    assert response.status_code==200 and response.json['shares']==[{'user_id':b,'share_cents':5000}]
+    payload['split_method']='equal'
+    assert client.put(f'{url}/{eid}',json=payload).json['receipt'] is None
+    payload['split_method']='itemized'
+    assert client.put(f'{url}/{eid}',json=payload).status_code==200
+    assert client.delete(f'{url}/{eid}').status_code==204
+    from models import ExpenseReceipt
+    assert db.session.query(ExpenseReceipt).count()==0
+
+
+@pytest.mark.parametrize('change',[
+    {'items':[]}, {'items':[None]}, {'tax_cents':-1}, {'tip_cents':True},
+    {'discount_cents':4001}, {'tax_cents':0.5},
+    {'items':[{'name':'Bad','amount_cents':0,'participant_ids':[1]}]},
+    {'items':[{'name':'Bad','amount_cents':5000,'participant_ids':[999]}]},
+    {'items':[{'name':'Bad','amount_cents':5000,'participant_ids':[]}]},
+    {'items':[{'name':'Bad','amount_cents':5000,'participant_ids':[1,1]}]},
+    {'items':[{'name':'Bad','amount_cents':5000,'participant_ids':[True]}]},
+    {'items':[{'name':'','amount_cents':5000,'participant_ids':[1,2]}]},
+])
+def test_invalid_receipts_do_not_create_expenses(client,change):
+    a,b,h,payload=expense_household(client)
+    payload.update(split_method='itemized',amount_cents=5000,receipt={**receipt_payload(a,b),**change})
+    url=f"/api/households/{h['id']}/expenses"
+    assert client.post(url,json=payload).status_code==400
+    assert client.get(url).json==[]
+
+
+def test_receipt_total_mismatch_and_tiny_item_rounding(client):
+    a,b,h,payload=expense_household(client)
+    url=f"/api/households/{h['id']}/expenses"
+    payload.update(split_method='itemized',amount_cents=4999,receipt=receipt_payload(a,b))
+    assert client.post(url,json=payload).status_code==400
+    payload.update(amount_cents=3,receipt={'items':[{'name':'Tiny item','amount_cents':1,'participant_ids':[b,a]}],'tax_cents':1,'tip_cents':1,'discount_cents':0})
+    result=client.post(url,json=payload)
+    assert result.status_code==201
+    assert result.json['shares']==[{'user_id':a,'share_cents':3},{'user_id':b,'share_cents':0}]
+
+
 def expense_household(client):
     a=register(client,'a')
     h=client.post('/api/households',json={'name':'Apt'}).json

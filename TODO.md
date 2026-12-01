@@ -59,7 +59,8 @@ See `specifications.md` for details on every item.
 - [x] Percentage splits with exact cent rounding, form preview, and edit support
 - [x] Partial payment button with remaining-balance preview and confirmation
 - [x] Charge disputes with comments, household permissions, and resolution
-- [ ] Unequal splits by fixed amount or itemized receipts
+- [x] Browser receipt OCR, editable item review, item assignments, and saved itemized splits
+- [ ] Unequal splits by arbitrary fixed amount
 - [ ] Debt simplification
 - [ ] Recurring chores / expenses
 - [ ] Leave household / remove member

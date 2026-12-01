@@ -8,7 +8,8 @@ from flask import Blueprint, jsonify, request, session
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import generate_password_hash, check_password_hash
-from models import db, User, Household, Membership, Expense, ExpenseShare, Settlement, Chore, ExpensePercentageSplit, ExpenseDispute
+from models import db, User, Household, Membership, Expense, ExpenseShare, Settlement, Chore, ExpensePercentageSplit, ExpenseDispute, ExpenseReceipt
+from receipt_split import validate_receipt
 
 api = Blueprint('api', __name__, url_prefix='/api')
 
@@ -78,7 +79,8 @@ def dispute_json(d):
 def expense_json(e):
     return {'id':e.id,'description':e.description,'amount_cents':e.amount_cents,'date':e.date.isoformat(),
             'payer_id':e.payer_id,'created_by':e.created_by,
-            'split_method':'percentage' if e.percentage_split else 'equal',
+            'split_method':'itemized' if e.receipt else 'percentage' if e.percentage_split else 'equal',
+            'receipt':e.receipt.details if e.receipt else None,
             'percentage_shares':[{'user_id':int(uid),'percentage_bps':bps} for uid,bps in sorted(
                 e.percentage_split.percentages.items(),key=lambda item:int(item[0]))] if e.percentage_split else [],
             'disputes':[dispute_json(d) for d in sorted(e.disputes,key=lambda d:d.id)],
@@ -183,8 +185,8 @@ def validate_expense(d,hid):
     if not valid_id(payer) or payer not in members: return None,'Payer must be a household member'
     if not isinstance(ids,list) or not ids or any(not valid_id(x) for x in ids) or len(set(ids))!=len(ids) or not set(ids)<=members:
         return None,'Participants must be distinct household members'
-    method=d.get('split_method','equal'); percentages=None
-    if method not in ('equal','percentage'): return None,'Invalid split method'
+    method=d.get('split_method','equal'); percentages=None; receipt=None
+    if method not in ('equal','percentage','itemized'): return None,'Invalid split method'
     if method=='percentage':
         rows=d.get('percentage_shares')
         if not isinstance(rows,list) or len(rows)!=len(ids): return None,'Provide a percentage for every participant'
@@ -196,8 +198,12 @@ def validate_expense(d,hid):
                 return None,'Percentages must be between 0 and 100 with at most two decimals'
             percentages[uid]=bps
         if sum(percentages.values())!=10000: return None,'Percentages must total exactly 100%'
-    shares=split_percentage_cents(amount,percentages) if percentages is not None else split_cents(amount,ids)
-    return (description.strip(),amount,when,payer,shares,percentages),None
+    if method=='itemized':
+        receipt,shares,error=validate_receipt(d.get('receipt'),amount,ids,members)
+        if error: return None,error
+    else:
+        shares=split_percentage_cents(amount,percentages) if percentages is not None else split_cents(amount,ids)
+    return (description.strip(),amount,when,payer,shares,percentages,receipt),None
 
 @api.route('/households/<int:hid>/expenses',methods=['GET','POST'])
 @household_required
@@ -207,10 +213,11 @@ def expenses(hid,m):
         return jsonify([expense_json(e) for e in rows])
     fields,error=validate_expense(body(),hid)
     if error: return fail(error)
-    desc,amount,when,payer,shares,percentages=fields
+    desc,amount,when,payer,shares,percentages,receipt=fields
     e=Expense(household_id=hid,description=desc,amount_cents=amount,date=when,payer_id=payer,created_by=m.user_id)
     e.shares=[ExpenseShare(user_id=uid,share_cents=cents) for uid,cents in shares.items()]
     if percentages is not None: e.percentage_split=ExpensePercentageSplit(percentages={str(uid):bps for uid,bps in percentages.items()})
+    if receipt is not None: e.receipt=ExpenseReceipt(details=receipt)
     db.session.add(e); db.session.commit()
     return jsonify(expense_json(e)),201
 
@@ -224,7 +231,7 @@ def expense_detail(hid,m,eid):
         db.session.delete(e); db.session.commit(); return '',204
     fields,error=validate_expense(body(),hid)
     if error: return fail(error)
-    e.description,e.amount_cents,e.date,e.payer_id,shares,percentages=fields
+    e.description,e.amount_cents,e.date,e.payer_id,shares,percentages,receipt=fields
     # Update existing rows in place to avoid unique-key collisions during edits.
     for share in list(e.shares):
         if share.user_id not in shares: e.shares.remove(share)
@@ -234,6 +241,9 @@ def expense_detail(hid,m,eid):
     if percentages is None: e.percentage_split=None
     elif e.percentage_split: e.percentage_split.percentages={str(uid):bps for uid,bps in percentages.items()}
     else: e.percentage_split=ExpensePercentageSplit(percentages={str(uid):bps for uid,bps in percentages.items()})
+    if receipt is None: e.receipt=None
+    elif e.receipt: e.receipt.details=receipt
+    else: e.receipt=ExpenseReceipt(details=receipt)
     db.session.commit(); return jsonify(expense_json(e))
 
 
