@@ -38,11 +38,14 @@ export function parseReceiptText(text:string):ParsedReceipt {
   const amount=parseMoney(normalized)
   if(amount===null){result.warnings.push(`Check this amount: ${line}`);continue}
   const name=line.slice(0,match.index).replace(/[.\s]+$/,'').trim()
-  if(!name||/^sub\s*total\b/i.test(name))continue
-  if(/^(cash|change|visa|mastercard|amex|credit|debit|payment|tender|amount\s+paid|balance\s+paid|card|auth|approved|loyalty|points|you\s+saved|total\s+savings|suggested|recommended)\b/i.test(name))continue
-  if(/^(sales\s+tax|tax|vat|gst|hst|pst)\b/i.test(name)){result.tax_cents+=amount;continue}
+  // Classify summary lines before creating purchasable items. Match complete
+  // total labels so a product such as "Total cereal" remains a real item.
+  const label=name.toLowerCase().replace(/[^a-z0-9%]+/g,' ').trim().replace(/\s+/g,' ')
+  if(!name||/^(?:sub ?total|item[s]? (?:sub ?total|total)|merchandise (?:sub ?total|total)|taxable (?:amount|total)|net amount|total (?:before tax|excl(?:uding)? tax|without tax)|(?:total )?(?:number of )?items(?: purchased)?|item count|(?:sum|total) (?:of|for) (?:all )?(?:items|purchases|groceries))\b/.test(label))continue
+  if(/^(cash|change|visa|mastercard|amex|credit|debit|payment|tender|amount paid|balance paid|total paid|card|auth|approved|loyalty|points|you saved|total savings|total discounts?|suggested|recommended)\b/.test(label))continue
+  if(/^(?:(?:total|sales) )?(?:tax|vat|gst|hst|pst)\b/.test(label)){result.tax_cents+=amount;continue}
   if(/^(tip|gratuity|service\s+(charge|fee))\b/i.test(name)){result.tip_cents+=amount;continue}
-  if(/^(grand\s+total|total|amount\s+due|balance\s+due)\b/i.test(name)){result.total_cents=amount;finished=true;continue}
+  if(/^(?:(?:grand|net|final|receipt|bill) ?total|total(?: amount| due| sum)?|(?:amount|balance) due|sum(?: total)?)(?: (?:usd|incl(?:uding)? tax|with tax|tax included))?$/.test(label)){result.total_cents=amount;finished=true;continue}
   if(negative||/\b(discount|coupon|savings)\b/i.test(name)){result.discount_cents+=amount;continue}
   if(finished)continue
   if(/^\d+(?:[.,]\d+)?\s*@|^@/i.test(name)){result.warnings.push('Check quantity and unit-price lines against the item totals.');continue}

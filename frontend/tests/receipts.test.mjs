@@ -18,6 +18,40 @@ test('unbalanced or incomplete OCR requires manual review',()=>{
  assert.match(parseReceiptText('Unreadable').warnings.join(' '),/No items detected/)
 })
 
+test('net total labels are receipt totals and never assignable items',()=>{
+ for(const label of ['Net total','NET TOTAL:','Net-Total','NETTOTAL','Net   Total']){
+  const result=parseReceiptText(`MARKET\nMilk 4.00\nBread 3.00\n${label} 7.00`)
+  assert.deepEqual(result.items,[{name:'Milk',amount_cents:400},{name:'Bread',amount_cents:300}],label)
+  assert.equal(result.total_cents,700,label)
+  assert.deepEqual(result.warnings,[],label)
+ }
+})
+
+test('a later final total overrides the net total while tax still counts',()=>{
+ const result=parseReceiptText('MARKET\nNet weight apples 5.00\nBread 2.00\nNet total 7.00\nTax 0.70\nGrand total 7.70')
+ assert.deepEqual(result.items,[{name:'Net weight apples',amount_cents:500},{name:'Bread',amount_cents:200}])
+ assert.equal(result.tax_cents,70)
+ assert.equal(result.total_cents,770)
+ assert.deepEqual(result.warnings,[])
+})
+
+test('only grocery items are assignable, not item counts, sums or payment summaries',()=>{
+ const result=parseReceiptText('MARKET\nTotal cereal 4.00\nSumac spice 3.00\nSub-total 7.00\nItems total 7.00\nSum of all items 7.00\nTaxable total 7.00\nTotal before tax 7.00\nTotal items 2.00\nTax 0.70\nNet total 7.70\nFinal total 7.70\nTotal paid 7.70')
+ assert.deepEqual(result.items,[{name:'Total cereal',amount_cents:400},{name:'Sumac spice',amount_cents:300}])
+ assert.equal(result.tax_cents,70)
+ assert.equal(result.total_cents,770)
+ assert.deepEqual(result.warnings,[])
+})
+
+test('a sum label can supply the receipt total without becoming an item',()=>{
+ for(const label of ['SUM','Sum total','Total sum','Total (including tax)']){
+  const result=parseReceiptText(`MARKET\nBread 3.00\n${label} 3.00`)
+  assert.deepEqual(result.items,[{name:'Bread',amount_cents:300}])
+  assert.equal(result.total_cents,300)
+  assert.deepEqual(result.warnings,[])
+ }
+})
+
 test('read decimal commas, thousands, negative prices and trailing discount signs',()=>{
  const result=parseReceiptText('STORE\nItem 2,99\nBig item 1,200.00\nCoupon 1.00-\nTOTAL 1201.99')
  assert.deepEqual(result.items.map(i=>i.amount_cents),[299,120000])
